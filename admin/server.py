@@ -7,6 +7,7 @@ import os
 import secrets
 import shutil
 import socket
+import subprocess
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,8 +23,10 @@ SESSION_SECRET = os.environ.get("SESSION_SECRET", "change-me-now")
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8081"))
 COOKIE_NAME = "semrush_admin_session"
+USER_COOKIE_NAME = "semrush_user_session"
 PROFILE_ROOT = Path(os.environ.get("PROFILE_ROOT", "/profiles"))
 SYNC_SOURCE_USER = os.environ.get("SYNC_SOURCE_USER", "user1")
+USER_AUTH_FILE = Path(os.environ.get("USER_AUTH_FILE", "/auth/.htpasswd"))
 
 
 def load_user_map():
@@ -67,6 +70,28 @@ def cleanup_profile_artifacts(path):
                 item.unlink()
             except FileNotFoundError:
                 pass
+
+
+def logout_user_profile(user):
+    container = USER_MAP[user]
+    status = DOCKER.inspect_container(container) or {"running": False}
+    if status.get("running"):
+        DOCKER.stop_container(container)
+    target_path = profile_dir_for(user)
+    clear_directory(target_path)
+    cleanup_profile_artifacts(target_path)
+    return {"logged_out": True, "message": f"{user} session cleared and container stopped."}
+
+
+def logout_all_users():
+    results = []
+    for user in USER_MAP:
+        results.append(logout_user_profile(user))
+    state = read_state()
+    for user in USER_MAP:
+        state["users"][user]["allowed"] = False
+    write_state(state)
+    return results
 
 
 def sync_profile_from_source(target_user):
@@ -217,18 +242,63 @@ def write_state(state):
     tmp_file.replace(STATE_FILE)
 
 
+def load_user_credentials():
+    credentials = {}
+    if not USER_AUTH_FILE.exists():
+        return credentials
+    for line in USER_AUTH_FILE.read_text().splitlines():
+        if not line or ":" not in line:
+            continue
+        username, password_hash = line.split(":", 1)
+        credentials[username.strip()] = password_hash.strip()
+    return credentials
+
+
+def verify_apr1_password(password, stored_hash):
+    if stored_hash.startswith("$apr1$"):
+        parts = stored_hash.split("$")
+        if len(parts) >= 4:
+            salt = parts[2]
+            result = subprocess.run(
+                ["openssl", "passwd", "-apr1", "-salt", salt, password],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return result.returncode == 0 and result.stdout.strip() == stored_hash
+    return hmac.compare_digest(password, stored_hash)
+
+
+def verify_user_credentials(username, password):
+    stored_hash = load_user_credentials().get(username)
+    if not stored_hash:
+        return False
+    return verify_apr1_password(password, stored_hash)
+
+
 def sign_value(value):
     return hmac.new(SESSION_SECRET.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def build_signed_cookie(username, ttl_seconds):
+    expires = str(int(time.time()) + ttl_seconds)
+    payload = f"{username}:{expires}"
+    signature = sign_value(payload)
+    return f"{payload}:{signature}"
+
+
 def build_session_cookie(username):
+    return build_signed_cookie(username, 60 * 60 * 12)
+
+
+def build_user_session_cookie(username):
     expires = str(int(time.time()) + 60 * 60 * 12)
     payload = f"{username}:{expires}"
     signature = sign_value(payload)
     return f"{payload}:{signature}"
 
 
-def verify_session_cookie(raw_cookie):
+def verify_signed_cookie(raw_cookie):
     if not raw_cookie:
         return None
     parts = raw_cookie.split(":")
@@ -238,9 +308,21 @@ def verify_session_cookie(raw_cookie):
     payload = f"{username}:{expires}"
     if not hmac.compare_digest(sign_value(payload), signature):
         return None
+    if int(expires) < int(time.time()):
+        return None
+    return username
+
+
+def verify_session_cookie(raw_cookie):
+    username = verify_signed_cookie(raw_cookie)
     if username != ADMIN_USERNAME:
         return None
-    if int(expires) < int(time.time()):
+    return username
+
+
+def verify_user_session_cookie(raw_cookie):
+    username = verify_signed_cookie(raw_cookie)
+    if username not in USER_MAP:
         return None
     return username
 
@@ -448,6 +530,46 @@ def render_login(error_message=""):
     return html_page("Semrush Admin Login", body)
 
 
+def render_portal_login(error_message=""):
+    flash = f'<div class="flash">{error_message}</div>' if error_message else ""
+    body = f"""
+    <div class="card login">
+      <div class="hero">
+        <h1>Semrush Portal</h1>
+        <p>Sign in with your assigned user account to open your browser workspace.</p>
+      </div>
+      <div class="content">
+        {flash}
+        <form method="post" action="/login">
+          <label>Username
+            <input type="text" name="username" autocomplete="username" required>
+          </label>
+          <label>Password
+            <input type="password" name="password" autocomplete="current-password" required>
+          </label>
+          <button class="primary" type="submit">Open Workspace</button>
+        </form>
+      </div>
+    </div>
+    """
+    return html_page("Semrush Portal Login", body)
+
+
+def render_user_logout_page(user):
+    body = f"""
+    <div class="card login">
+      <div class="hero">
+        <h1>Session Closed</h1>
+        <p>{user} has been logged out.</p>
+      </div>
+      <div class="content">
+        <div class="muted">Your browser session was cleared and access was blocked. Ask the admin to start your session again when you need access.</div>
+      </div>
+    </div>
+    """
+    return html_page("Session Closed", body)
+
+
 def render_dashboard(state, statuses, flash_message=""):
     rows = []
     for user, container in USER_MAP.items():
@@ -480,6 +602,9 @@ def render_dashboard(state, statuses, flash_message=""):
                   <form method="post" action="/admin/users/{user}/restart">
                     <button type="submit">Restart</button>
                   </form>
+                  <form method="post" action="/admin/users/{user}/logout">
+                    <button type="submit" class="danger">Logout</button>
+                  </form>
                   <form method="post" action="/admin/users/{user}/stop">
                     <button type="submit" class="danger">Stop</button>
                   </form>
@@ -498,14 +623,19 @@ def render_dashboard(state, statuses, flash_message=""):
             <h1>Semrush Control Room</h1>
             <p>Users stay blocked until you explicitly enable them. Container state and login access are managed independently.</p>
           </div>
-          <form method="post" action="/admin/logout">
-            <button type="submit">Log Out</button>
-          </form>
+          <div class="controls">
+            <form method="post" action="/admin/users/logout-all">
+              <button type="submit" class="danger">Logout All Users</button>
+            </form>
+            <form method="post" action="/admin/logout">
+              <button type="submit">Log Out</button>
+            </form>
+          </div>
         </div>
       </div>
       <div class="content">
         {flash}
-        <div class="muted">Start enables login access and boots the user's browser. Stop blocks access again and powers the container down.</div>
+        <div class="muted">Start enables login access and boots the user's browser. Stop blocks access again and powers the container down. Logout clears the saved browser session and blocks access until the admin starts the user again. Users can also open /logout to end their own session.</div>
         <table>
           <thead>
             <tr>
@@ -578,6 +708,9 @@ class AdminHandler(BaseHTTPRequestHandler):
     def admin_session(self):
         return verify_session_cookie(self.get_cookie(COOKIE_NAME))
 
+    def user_session(self):
+        return verify_user_session_cookie(self.get_cookie(USER_COOKIE_NAME))
+
     def require_admin(self):
         session = self.admin_session()
         if session:
@@ -598,7 +731,10 @@ class AdminHandler(BaseHTTPRequestHandler):
         return statuses
 
     def handle_user_auth(self):
-        username = normalize_user(self.headers.get("X-User", ""))
+        username = self.user_session()
+        if not username:
+            self.send_text(401, "Login required.\n")
+            return
         state = read_state()
         if username not in USER_MAP:
             self.send_text(403, "Unknown user.\n")
@@ -616,12 +752,29 @@ class AdminHandler(BaseHTTPRequestHandler):
         if not status or not status.get("running"):
             self.send_text(403, "Container is offline. Ask admin to start it.\n")
             return
-        self.send_text(200, "ok\n")
+        self.send_text(200, "ok\n", headers={"X-Auth-User": username})
 
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
             self.send_text(200, "ok\n")
+            return
+        if parsed.path == "/login":
+            self.send_html(200, render_portal_login())
+            return
+        if parsed.path == "/logout":
+            username = self.user_session()
+            headers = {
+                "Set-Cookie": f"{USER_COOKIE_NAME}=deleted; Max-Age=0; Path=/; SameSite=Lax"
+            }
+            if not username:
+                self.redirect("/login", headers=headers)
+                return
+            state = read_state()
+            state["users"][username]["allowed"] = False
+            write_state(state)
+            logout_user_profile(username)
+            self.send_html(200, render_user_logout_page(username), headers=headers)
             return
         if parsed.path == "/auth/user":
             self.handle_user_auth()
@@ -645,6 +798,20 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        if parsed.path == "/login":
+            form = self.read_form()
+            username = normalize_user(form.get("username", ""))
+            password = form.get("password", "")
+            if not verify_user_credentials(username, password):
+                self.send_html(401, render_portal_login("Invalid user credentials."))
+                return
+            user_cookie = build_user_session_cookie(username)
+            headers = {
+                "Set-Cookie": f"{USER_COOKIE_NAME}={user_cookie}; HttpOnly; Path=/; SameSite=Lax"
+            }
+            self.redirect("/", headers=headers)
+            return
 
         if parsed.path == "/admin/login":
             form = self.read_form()
@@ -672,6 +839,18 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
 
         parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) == 3 and parts[0] == "admin" and parts[1] == "users" and parts[2] == "logout-all":
+            logout_all_users()
+            state = read_state()
+            self.send_html(
+                200,
+                render_dashboard(
+                    state,
+                    self.user_statuses(),
+                    "All user sessions were cleared and access was blocked.",
+                ),
+            )
+            return
         if len(parts) == 4 and parts[0] == "admin" and parts[1] == "users":
             user = normalize_user(parts[2])
             action = parts[3]
@@ -716,6 +895,11 @@ class AdminHandler(BaseHTTPRequestHandler):
                     flash = f"{user} container restart requested."
                     if status not in (204, 304):
                         flash = f"{user} container restart returned status {status}."
+                elif action == "logout":
+                    state["users"][user]["allowed"] = False
+                    write_state(state)
+                    logout_user_profile(user)
+                    flash = f"{user} session cleared, container stopped, and access blocked."
                 else:
                     self.send_text(404, "Unknown action\n")
                     return

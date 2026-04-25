@@ -3,6 +3,7 @@ services:
     image: nginx:alpine
     container_name: semrush_gateway
     ports:
+      - "80:80"
       - "8080:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
@@ -20,10 +21,12 @@ services:
       - LISTEN_PORT=8081
       - PROFILE_ROOT=/profiles
       - SYNC_SOURCE_USER=user1
+      - USER_AUTH_FILE=/auth/.htpasswd
     volumes:
       - ./admin:/app:ro
       - ./admin-data:/data
       - ./data:/profiles
+      - ./.htpasswd:/auth/.htpasswd:ro
       - /var/run/docker.sock:/var/run/docker.sock
     expose:
       - "8081"
