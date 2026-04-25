@@ -1,0 +1,14 @@
+.admin.env
+.htpasswd
+admin-data/state.json
+data/u1/*
+data/u2/*
+data/u3/*
+data/u4/*
+data/u5/*
+!data/u1/.gitkeep
+!data/u2/.gitkeep
+!data/u3/.gitkeep
+!data/u4/.gitkeep
+!data/u5/.gitkeep
+docker-compose.yml.bak.*

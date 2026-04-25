@@ -1,0 +1,140 @@
+services:
+  gateway:
+    image: nginx:alpine
+    container_name: semrush_gateway
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./.htpasswd:/etc/nginx/.htpasswd:ro
+    restart: unless-stopped
+
+  admin:
+    image: python:3.11-slim
+    container_name: semrush_admin
+    working_dir: /app
+    command: python /app/server.py
+    env_file:
+      - ./.admin.env
+    environment:
+      - LISTEN_PORT=8081
+      - PROFILE_ROOT=/profiles
+      - SYNC_SOURCE_USER=user1
+    volumes:
+      - ./admin:/app:ro
+      - ./admin-data:/data
+      - ./data:/profiles
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "8081"
+    restart: unless-stopped
+
+  u1:
+    image: kasmweb/chromium:1.16.0
+    container_name: chrome_u1
+    user: "0:0"
+    entrypoint:
+      - /bin/bash
+      - /dockerstartup/container_bootstrap.sh
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      - VNC_PW=password123
+      - VNC_RESOLUTION=1920x1080
+      - MAXIMIZE=true
+      - START_MAXIMIZED=1
+    volumes:
+      - ./data/u1:/home/kasm-user/.config/chromium
+      - ./container_bootstrap.sh:/dockerstartup/container_bootstrap.sh:ro
+      - ./custom_startup.sh:/dockerstartup/custom_startup.sh:ro
+    expose:
+      - "6901"
+    restart: unless-stopped
+
+  u2:
+    image: kasmweb/chromium:1.16.0
+    container_name: chrome_u2
+    user: "0:0"
+    entrypoint:
+      - /bin/bash
+      - /dockerstartup/container_bootstrap.sh
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      - VNC_PW=password123
+      - VNC_RESOLUTION=1920x1080
+      - MAXIMIZE=true
+      - START_MAXIMIZED=1
+    volumes:
+      - ./data/u2:/home/kasm-user/.config/chromium
+      - ./container_bootstrap.sh:/dockerstartup/container_bootstrap.sh:ro
+      - ./custom_startup.sh:/dockerstartup/custom_startup.sh:ro
+    expose:
+      - "6901"
+    restart: unless-stopped
+
+  u3:
+    image: kasmweb/chromium:1.16.0
+    container_name: chrome_u3
+    user: "0:0"
+    entrypoint:
+      - /bin/bash
+      - /dockerstartup/container_bootstrap.sh
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      - VNC_PW=password123
+      - VNC_RESOLUTION=1920x1080
+      - MAXIMIZE=true
+      - START_MAXIMIZED=1
+    volumes:
+      - ./data/u3:/home/kasm-user/.config/chromium
+      - ./container_bootstrap.sh:/dockerstartup/container_bootstrap.sh:ro
+      - ./custom_startup.sh:/dockerstartup/custom_startup.sh:ro
+    expose:
+      - "6901"
+    restart: unless-stopped
+
+  u4:
+    image: kasmweb/chromium:1.16.0
+    container_name: chrome_u4
+    user: "0:0"
+    entrypoint:
+      - /bin/bash
+      - /dockerstartup/container_bootstrap.sh
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      - VNC_PW=password123
+      - VNC_RESOLUTION=1920x1080
+      - MAXIMIZE=true
+      - START_MAXIMIZED=1
+    volumes:
+      - ./data/u4:/home/kasm-user/.config/chromium
+      - ./container_bootstrap.sh:/dockerstartup/container_bootstrap.sh:ro
+      - ./custom_startup.sh:/dockerstartup/custom_startup.sh:ro
+    expose:
+      - "6901"
+    restart: unless-stopped
+
+  u5:
+    image: kasmweb/chromium:1.16.0
+    container_name: chrome_u5
+    user: "0:0"
+    entrypoint:
+      - /bin/bash
+      - /dockerstartup/container_bootstrap.sh
+    privileged: true
+    shm_size: "1gb"
+    environment:
+      - VNC_PW=password123
+      - VNC_RESOLUTION=1920x1080
+      - MAXIMIZE=true
+      - START_MAXIMIZED=1
+    volumes:
+      - ./data/u5:/home/kasm-user/.config/chromium
+      - ./container_bootstrap.sh:/dockerstartup/container_bootstrap.sh:ro
+      - ./custom_startup.sh:/dockerstartup/custom_startup.sh:ro
+    expose:
+      - "6901"
+    restart: unless-stopped
